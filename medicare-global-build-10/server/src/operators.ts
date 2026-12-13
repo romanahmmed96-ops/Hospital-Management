@@ -1,0 +1,22 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { prisma } from './prisma.js';
+import { requireAuth, requireRole } from './security.js';
+export const operatorRouter=Router();operatorRouter.use(requireAuth);
+const asyncHandler=(fn:any)=>(req:any,res:any,next:any)=>Promise.resolve(fn(req,res,next)).catch(next);
+const txt=(max=160)=>z.string().trim().min(1).max(max);
+const docType=z.enum(['PROFESSIONAL_LICENSE','MEDICAL_REGISTRATION','BUSINESS_REGISTRATION','FACILITY_LICENSE','IDENTITY','OTHER']);
+const url=z.string().url().refine(v=>v.startsWith('https://'),'HTTPS_REQUIRED');
+operatorRouter.post('/apply',asyncHandler(async(req,res)=>{
+ const parsed=z.object({operatorName:txt(120),companyName:txt(160),licenseNumber:txt(100),vehicleRegistration:txt(60),vehicleType:txt(80),phone:txt(25),documents:z.array(z.object({type:docType,documentUrl:url,label:z.string().trim().max(100).optional()})).min(1).max(8)}).safeParse(req.body);
+ if(!parsed.success)return res.status(400).json({error:'VALIDATION_ERROR',details:parsed.error.flatten()});
+ if(req.auth!.role==='ADMIN')return res.status(400).json({error:'ADMIN_CANNOT_APPLY'});
+ const d=parsed.data;const old=await prisma.ambulanceOperatorProfile.findUnique({where:{userId:req.auth!.sub}});
+ if(old?.verificationStatus==='APPROVED')return res.status(409).json({error:'OPERATOR_ALREADY_VERIFIED'});
+ const profile=await prisma.ambulanceOperatorProfile.upsert({where:{userId:req.auth!.sub},create:{...d,userId:req.auth!.sub,documents:{create:d.documents}},update:{...d,verificationStatus:'PENDING',reviewNote:null,reviewedAt:null,documents:{deleteMany:{},create:d.documents}}});
+ await prisma.auditLog.create({data:{actorId:req.auth!.sub,action:'AMBULANCE_OPERATOR_SUBMITTED',targetType:'AmbulanceOperatorProfile',targetId:profile.id}});
+ res.status(201).json({profile:{id:profile.id,verificationStatus:profile.verificationStatus,companyName:profile.companyName}});
+}));
+operatorRouter.get('/me',asyncHandler(async(req,res)=>{const profile=await prisma.ambulanceOperatorProfile.findUnique({where:{userId:req.auth!.sub},select:{id:true,operatorName:true,companyName:true,licenseNumber:true,vehicleRegistration:true,vehicleType:true,verificationStatus:true,reviewNote:true}});res.json({profile});}));
+operatorRouter.get('/requests',requireRole('AMBULANCE_OPERATOR'),asyncHandler(async(req,res)=>{const profile=await prisma.ambulanceOperatorProfile.findUnique({where:{userId:req.auth!.sub}});if(!profile||profile.verificationStatus!=='APPROVED')return res.status(403).json({error:'VERIFIED_OPERATOR_REQUIRED'});const requests=await prisma.ambulanceRequest.findMany({where:{operatorProfileId:profile.id},orderBy:{createdAt:'desc'},take:100});res.json({requests});}));
+operatorRouter.patch('/requests/:id/status',requireRole('AMBULANCE_OPERATOR'),asyncHandler(async(req,res)=>{const parsed=z.object({status:z.enum(['ACCEPTED','EN_ROUTE','COMPLETED','CANCELLED']),operatorNote:z.string().trim().max(500).optional()}).safeParse(req.body);if(!parsed.success)return res.status(400).json({error:'VALIDATION_ERROR',details:parsed.error.flatten()});const profile=await prisma.ambulanceOperatorProfile.findUnique({where:{userId:req.auth!.sub}});if(!profile||profile.verificationStatus!=='APPROVED')return res.status(403).json({error:'VERIFIED_OPERATOR_REQUIRED'});const allowedFrom=parsed.data.status==='ACCEPTED'?['RECEIVED']:parsed.data.status==='EN_ROUTE'?['ACCEPTED']:parsed.data.status==='COMPLETED'?['EN_ROUTE']:['RECEIVED','ACCEPTED','EN_ROUTE'];const result=await prisma.ambulanceRequest.updateMany({where:{id:req.params.id,operatorProfileId:profile.id,status:{in:allowedFrom as any}},data:parsed.data});if(!result.count)return res.status(404).json({error:'ASSIGNED_REQUEST_NOT_FOUND'});await prisma.auditLog.create({data:{actorId:req.auth!.sub,action:'OPERATOR_REQUEST_STATUS_UPDATED',targetType:'AmbulanceRequest',targetId:req.params.id,metadata:parsed.data}});res.json({ok:true});}));

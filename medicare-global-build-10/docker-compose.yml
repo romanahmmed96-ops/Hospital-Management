@@ -1,0 +1,19 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: medicare_global
+      POSTGRES_USER: medicare
+      POSTGRES_PASSWORD: medicare_dev_password
+    ports:
+      - "5432:5432"
+    volumes:
+      - medicare_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U medicare -d medicare_global"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+volumes:
+  medicare_pgdata:

@@ -1,0 +1,309 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  PATIENT
+  DOCTOR
+  HOSPITAL
+  AMBULANCE_OPERATOR
+  ADMIN
+}
+
+enum AccountStatus {
+  ACTIVE
+  SUSPENDED
+  PENDING_VERIFICATION
+}
+
+model User {
+  id            String        @id @default(cuid())
+  name          String
+  email         String        @unique
+  phone         String?       @unique
+  passwordHash  String
+  role          UserRole      @default(PATIENT)
+  status        AccountStatus @default(ACTIVE)
+  emailVerified DateTime?
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  sessions      RefreshSession[]
+  auditActor    AuditLog[]    @relation("AuditActor")
+  appointments  Appointment[]
+  bloodDonors   BloodDonor[]
+  bloodRequests BloodRequest[]
+  ambulanceRequests AmbulanceRequest[]
+  chatMessages  ChatMessage[]
+  providerProfile ProviderProfile?
+  appointmentsAsProvider Appointment[] @relation("AppointmentProvider")
+  ambulanceOperatorProfile AmbulanceOperatorProfile?
+  clinicalRecordsReceived ClinicalRecord[] @relation("ClinicalRecordPatient")
+  clinicalRecordsAuthored ClinicalRecord[] @relation("ClinicalRecordAuthor")
+
+  @@index([role, status])
+  @@index([createdAt])
+}
+
+model RefreshSession {
+  id           String   @id @default(cuid())
+  tokenHash    String   @unique
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  createdAt    DateTime @default(now())
+  userAgent    String?
+  ipAddress    String?
+
+  @@index([userId, expiresAt])
+}
+
+model AuditLog {
+  id          String   @id @default(cuid())
+  actorId     String?
+  actor       User?    @relation("AuditActor", fields: [actorId], references: [id], onDelete: SetNull)
+  action      String
+  targetType  String?
+  targetId    String?
+  metadata    Json?
+  createdAt   DateTime @default(now())
+
+  @@index([actorId, createdAt])
+  @@index([action, createdAt])
+}
+
+
+enum AppointmentStatus {
+  REQUESTED
+  CONFIRMED
+  CANCELLED
+  COMPLETED
+}
+enum ConsultationMode {
+  IN_PERSON
+  ONLINE
+}
+enum BloodRequestStatus {
+  OPEN
+  FULFILLED
+  CANCELLED
+}
+enum AmbulanceRequestStatus {
+  RECEIVED
+  ACCEPTED
+  EN_ROUTE
+  COMPLETED
+  CANCELLED
+}
+
+model Appointment {
+  id          String @id @default(cuid())
+  userId      String
+  user        User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  patientName String
+  phone       String
+  doctorName  String
+  providerId  String?
+  provider    ProviderProfile? @relation("AppointmentProvider", fields: [providerId], references: [id], onDelete: SetNull)
+  department  String
+  appointmentDate DateTime
+  consultationMode ConsultationMode @default(IN_PERSON)
+  meetingUrl   String? @db.VarChar(1000)
+  note        String? @db.VarChar(500)
+  providerDecisionNote String? @db.VarChar(500)
+  status      AppointmentStatus @default(REQUESTED)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  @@index([userId, createdAt])
+  @@index([appointmentDate, status])
+  @@index([providerId, appointmentDate, status])
+}
+
+model BloodDonor {
+  id               String @id @default(cuid())
+  userId           String
+  user             User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name             String
+  bloodGroup       String
+  area             String
+  phone            String
+  lastDonationDate DateTime?
+  isAvailable      Boolean @default(true)
+  isVerified       Boolean @default(false)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+  @@unique([userId])
+  @@index([bloodGroup, area, isAvailable])
+}
+
+model BloodRequest {
+  id          String @id @default(cuid())
+  userId      String
+  user        User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  patientName String
+  bloodGroup  String
+  area        String
+  phone       String
+  units       Int @default(1)
+  neededBy    DateTime?
+  note        String? @db.VarChar(500)
+  status      BloodRequestStatus @default(OPEN)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  @@index([bloodGroup, area, status])
+  @@index([userId, createdAt])
+}
+
+model AmbulanceRequest {
+  id                 String @id @default(cuid())
+  userId             String
+  user               User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  patientName        String
+  phone              String
+  pickupAddress      String
+  destinationHospital String
+  notes              String? @db.VarChar(500)
+  latitude           Float?
+  longitude          Float?
+  status             AmbulanceRequestStatus @default(RECEIVED)
+  operatorNote       String? @db.VarChar(500)
+  operatorProfileId  String?
+  operatorProfile    AmbulanceOperatorProfile? @relation(fields: [operatorProfileId], references: [id], onDelete: SetNull)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  locationUpdates    AmbulanceLocation[]
+  @@index([status, createdAt])
+  @@index([operatorProfileId, status])
+  @@index([userId, createdAt])
+}
+
+model ChatMessage {
+  id         String @id @default(cuid())
+  senderId   String
+  sender     User @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  senderName String
+  body       String @db.VarChar(2000)
+  createdAt  DateTime @default(now())
+  @@index([createdAt])
+}
+
+
+enum ProviderType { DOCTOR HOSPITAL }
+enum VerificationStatus { PENDING APPROVED REJECTED }
+enum VerificationDocumentType {
+  PROFESSIONAL_LICENSE
+  MEDICAL_REGISTRATION
+  BUSINESS_REGISTRATION
+  FACILITY_LICENSE
+  IDENTITY
+  OTHER
+}
+
+model ProviderProfile {
+  id                 String @id @default(cuid())
+  userId             String @unique
+  user               User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type               ProviderType
+  displayName        String
+  specialty          String?
+  qualification      String?
+  registrationNumber String
+  facilityAddress    String?
+  phone              String?
+  verificationStatus VerificationStatus @default(PENDING)
+  reviewNote         String? @db.VarChar(500)
+  reviewedById       String?
+  reviewedAt         DateTime?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  documents          VerificationDocument[]
+  appointments       Appointment[]
+  clinicalRecords    ClinicalRecord[]
+  @@index([type, verificationStatus])
+}
+
+model VerificationDocument {
+  id          String @id @default(cuid())
+  providerId  String
+  provider    ProviderProfile @relation(fields: [providerId], references: [id], onDelete: Cascade)
+  type        VerificationDocumentType
+  documentUrl String
+  label       String?
+  createdAt   DateTime @default(now())
+  @@index([providerId, type])
+}
+
+
+model AmbulanceOperatorProfile {
+  id                 String @id @default(cuid())
+  userId             String @unique
+  user               User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  operatorName       String
+  companyName        String
+  licenseNumber      String
+  vehicleRegistration String
+  vehicleType        String
+  phone              String
+  verificationStatus VerificationStatus @default(PENDING)
+  reviewNote         String? @db.VarChar(500)
+  reviewedById       String?
+  reviewedAt         DateTime?
+  documents          OperatorVerificationDocument[]
+  requests           AmbulanceRequest[]
+  locationUpdates    AmbulanceLocation[]
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  @@index([verificationStatus, companyName])
+}
+
+model OperatorVerificationDocument {
+  id          String @id @default(cuid())
+  operatorId  String
+  operator    AmbulanceOperatorProfile @relation(fields: [operatorId], references: [id], onDelete: Cascade)
+  type        VerificationDocumentType
+  documentUrl String
+  label       String?
+  createdAt   DateTime @default(now())
+  @@index([operatorId, type])
+}
+
+
+// Build 05: operator GPS telemetry, visible only to authorized request participants.
+model AmbulanceLocation {
+  id          String   @id @default(cuid())
+  requestId   String
+  request     AmbulanceRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  operatorId  String
+  operator    AmbulanceOperatorProfile @relation(fields: [operatorId], references: [id], onDelete: Cascade)
+  latitude    Float
+  longitude   Float
+  accuracyM   Float?
+  recordedAt  DateTime @default(now())
+  @@index([requestId, recordedAt])
+  @@index([operatorId, recordedAt])
+}
+
+
+// Build 07: patient-owned clinical records authored by verified providers.
+// Patients can read their own records; providers need an existing appointment relationship.
+model ClinicalRecord {
+  id          String   @id @default(cuid())
+  patientId   String
+  patient     User     @relation("ClinicalRecordPatient", fields: [patientId], references: [id], onDelete: Cascade)
+  authorId    String
+  author      User     @relation("ClinicalRecordAuthor", fields: [authorId], references: [id], onDelete: Restrict)
+  providerId  String
+  provider    ProviderProfile @relation(fields: [providerId], references: [id], onDelete: Restrict)
+  recordType  String   @db.VarChar(40)
+  title       String   @db.VarChar(160)
+  summary     String   @db.VarChar(3000)
+  recordedAt  DateTime @default(now())
+  createdAt   DateTime @default(now())
+  @@index([patientId, recordedAt])
+  @@index([providerId, recordedAt])
+}
